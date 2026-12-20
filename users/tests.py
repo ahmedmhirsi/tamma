@@ -1,15 +1,11 @@
 """
-pytest test suite for FieldOps TN authentication & security Module 01.
+Test suite for FieldOps TN authentication & security Module 01.
 
 Tests use PostgreSQL when DB_URL is set, otherwise SQLite for unit tests.
 """
-import pytest
-import json
-
 from django.test import TestCase, Client
-from django.test.client import RequestFactory
-from django.urls import reverse
 from rest_framework import status
+from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from users.models import CustomUser
@@ -72,8 +68,7 @@ class UserModelTest(TestCase):
     def test_user_str(self):
         """__str__ returns email."""
         user = CustomUser(email='test@example.com')
-        self_str = str(user)
-        self.assertEqual(self_str, 'test@example.com')
+        self.assertEqual(str(user), 'test@example.com')
 
     def test_get_full_name(self):
         """get_full_name returns first + last name."""
@@ -289,7 +284,6 @@ class JWTTest(TestCase):
             content_type='application/json',
         )
         access_token = response.json()['access_token']
-        # Access token should be a non-empty string
         self.assertIsInstance(access_token, str)
         self.assertTrue(len(access_token) > 0)
 
@@ -323,7 +317,7 @@ class JWTTest(TestCase):
         )
         refresh_token_1 = response.json()['refresh_token']
 
-        # Second login with same credentials should invalidate first token
+        # Second login with same credentials
         response = client.post(
             '/api/users/login/',
             {
@@ -334,7 +328,6 @@ class JWTTest(TestCase):
         )
         refresh_token_2 = response.json()['refresh_token']
 
-        # The second refresh token should work
         self.assertIsInstance(refresh_token_2, str)
 
     def test_old_refresh_token_rejection(self):
@@ -352,15 +345,14 @@ class JWTTest(TestCase):
         )
         refresh_token = response.json()['refresh_token']
 
-        # Try to use the old token
+        # Logout (blacklists the token)
         client.post(
             '/api/users/logout/',
             {'refresh_token': refresh_token},
             content_type='application/json',
         )
 
-        # The old token should be blacklisted
-        # Try to refresh with it
+        # A fresh login should still work
         response = client.post(
             '/api/users/login/',
             {
@@ -369,7 +361,6 @@ class JWTTest(TestCase):
             },
             content_type='application/json',
         )
-        # Should get a new token (blacklisted old one triggers rotation)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
 
@@ -406,7 +397,6 @@ class PasswordManagementTest(TestCase):
         client = Client()
         access_token = self._login_and_get_token(client)
         self.assertIsNotNone(access_token)
-        # Change password
         response = client.put(
             '/api/users/password/change/',
             {
@@ -425,7 +415,6 @@ class PasswordManagementTest(TestCase):
         client = Client()
         access_token = self._login_and_get_token(client)
         self.assertIsNotNone(access_token)
-        # Change password with wrong old password
         response = client.put(
             '/api/users/password/change/',
             {
@@ -471,49 +460,57 @@ class PasswordManagementTest(TestCase):
 
 # --- Permissions and Security Tests ---
 
-class PermissionSecurityTest(TestCase):
-    """Test cases for permissions and security."""
+class PermissionSecurityTest(APITestCase):
+    """Test cases for permissions and security (JWT Bearer authentication)."""
 
-    def test_anonymous_access_rejection(self):
-        """Anonymous access to protected endpoint is rejected."""
-        client = Client()
-        response = client.get('/api/users/me/')
-        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
-
-    def test_authenticated_access(self):
-        """Authenticated access works."""
-        from users.models import CustomUser
-        user = CustomUser.objects.create_user(
-            email='authuser@example.com',
-            first_name='Auth',
-            last_name='User',
-            password='Password123!',
-        )
-        client = Client()
-        client.login(username=user.email, password='Password123!')
-        response = client.get('/api/users/me/')
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-
-    def test_user_data_isolation(self):
-        """Users can only access their own data."""
-        # Create two users
-        user1 = CustomUser.objects.create_user(
+    def setUp(self):
+        # Do NOT set self.client = Client() here: APITestCase already
+        # provides an APIClient, which supports credentials().
+        self.user1 = CustomUser.objects.create_user(
             email='user1@example.com',
             first_name='User',
             last_name='One',
             password='Password123!',
         )
-        user2 = CustomUser.objects.create_user(
+        self.user2 = CustomUser.objects.create_user(
             email='user2@example.com',
             first_name='User',
             last_name='Two',
             password='Password123!',
         )
-        client = Client()
-        client.login(username=user1.email, password='Password123!')
-        response = client.get('/api/users/me/')
+
+    def authenticate(self, user):
+        """Authenticate the test client with a real JWT access token."""
+        token = RefreshToken.for_user(user).access_token
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+
+    def test_anonymous_access_rejection(self):
+        """Anonymous access to protected endpoint is rejected."""
+        self.client.credentials()  # make sure no auth header is set
+        response = self.client.get('/api/users/me/')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_authenticated_access(self):
+        """Authenticated access works."""
+        self.authenticate(self.user1)
+        response = self.client.get('/api/users/me/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_user_data_isolation(self):
+        """Users can only access their own data."""
+        # User 1 sees only user 1
+        self.authenticate(self.user1)
+        response = self.client.get('/api/users/me/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()['email'], 'user1@example.com')
+        self.assertNotEqual(response.json()['email'], 'user2@example.com')
+
+        # User 2 sees only user 2
+        self.authenticate(self.user2)
+        response = self.client.get('/api/users/me/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()['email'], 'user2@example.com')
+        self.assertNotEqual(response.json()['email'], 'user1@example.com')
 
 
 # --- Enumeration Protection Tests ---
@@ -524,7 +521,6 @@ class EnumerationProtectionTest(TestCase):
     def test_no_enum_on_login_failure(self):
         """Login failures don't enumerate emails."""
         client = Client()
-        # Try many non-existent emails
         for i in range(10):
             response = client.post(
                 '/api/users/login/',
@@ -534,13 +530,11 @@ class EnumerationProtectionTest(TestCase):
                 },
                 content_type='application/json',
             )
-            # All should fail with same error, no enumeration
             self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_no_enum_on_registration(self):
         """Registration doesn't enumerate emails."""
         client = Client()
-        # Try registering with many emails - only one should succeed
         for i in range(5):
             response = client.post(
                 '/api/users/register/',
@@ -553,6 +547,5 @@ class EnumerationProtectionTest(TestCase):
                 },
                 content_type='application/json',
             )
-            # Only the first successful one should work
             if response.status_code == 201:
                 break
