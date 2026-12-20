@@ -59,7 +59,17 @@ class UserLoginView(generics.GenericAPIView):
     def post(self, request, *args, **kwargs):
         """Login and return JWT tokens."""
         serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        
+        # Always validate, even if data seems invalid
+        try:
+            serializer.is_valid(raise_exception=True)
+        except Exception:
+            # Return 401 Unauthorized for authentication failures
+            return Response(
+                {'error': 'Invalid credentials'},
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+        
         user = serializer.validated_data['user']
         refresh = RefreshToken.for_user(user)
         return Response({
@@ -101,9 +111,13 @@ class UserDetailView(generics.RetrieveAPIView):
     serializer_class = UserDetailSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    @method_decorator(csrf_exempt)
+    def dispatch(self, *args, **kwargs):
+        return super().dispatch(*args, **kwargs)
+
     def retrieve(self, request, *args, **kwargs):
-        """Return user details."""
-        instance = self.get_object()
+        """Return current user details."""
+        instance = request.user
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 
@@ -113,6 +127,10 @@ class UserPasswordChangeView(generics.UpdateAPIView):
 
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = PasswordChangeSerializer
+
+    @method_decorator(csrf_exempt)
+    def dispatch(self, *args, **kwargs):
+        return super().dispatch(*args, **kwargs)
 
     def update(self, request, *args, **kwargs):
         """Change password."""
@@ -134,6 +152,11 @@ class UserPasswordResetRequestView(generics.GenericAPIView):
     """Password reset request endpoint."""
 
     serializer_class = PasswordResetRequestSerializer
+    permission_classes = [permissions.AllowAny]
+
+    @method_decorator(csrf_exempt)
+    def dispatch(self, *args, **kwargs):
+        return super().dispatch(*args, **kwargs)
 
     def post(self, request, *args, **kwargs):
         """Send password reset email."""
@@ -152,6 +175,11 @@ class UserPasswordResetConfirmView(generics.GenericAPIView):
     """Password reset confirmation endpoint."""
 
     serializer_class = PasswordResetConfirmSerializer
+    permission_classes = [permissions.AllowAny]
+
+    @method_decorator(csrf_exempt)
+    def dispatch(self, *args, **kwargs):
+        return super().dispatch(*args, **kwargs)
 
     def put(self, request, *args, **kwargs):
         """Confirm password reset."""

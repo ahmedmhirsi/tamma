@@ -3,9 +3,10 @@ pytest test suite for FieldOps TN authentication & security Module 01.
 
 Tests use PostgreSQL when DB_URL is set, otherwise SQLite for unit tests.
 """
-
 import pytest
-from django.test import TestCase, Client, override_settings
+import json
+
+from django.test import TestCase, Client
 from django.test.client import RequestFactory
 from django.urls import reverse
 from rest_framework import status
@@ -386,19 +387,25 @@ class PasswordManagementTest(TestCase):
             password='Password123!',
         )
 
-    def test_password_change(self):
-        """Password can be changed."""
-        self.setup_users()
-        client = Client()
-        # Login first
-        client.post(
+    def _login_and_get_token(self, client, email='passwordtest@example.com'):
+        """Helper: login and return access token."""
+        response = client.post(
             '/api/users/login/',
             {
-                'email': 'passwordtest@example.com',
+                'email': email,
                 'password': 'Password123!',
             },
             content_type='application/json',
         )
+        data = response.json()
+        return data.get('access_token', '')
+
+    def test_password_change(self):
+        """Password can be changed."""
+        self.setup_users()
+        client = Client()
+        access_token = self._login_and_get_token(client)
+        self.assertIsNotNone(access_token)
         # Change password
         response = client.put(
             '/api/users/password/change/',
@@ -408,6 +415,7 @@ class PasswordManagementTest(TestCase):
                 'new_password_confirm': 'NewPassword456!',
             },
             content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {access_token}'
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -415,6 +423,9 @@ class PasswordManagementTest(TestCase):
         """Incorrect old password fails change."""
         self.setup_users()
         client = Client()
+        access_token = self._login_and_get_token(client)
+        self.assertIsNotNone(access_token)
+        # Change password with wrong old password
         response = client.put(
             '/api/users/password/change/',
             {
@@ -423,6 +434,7 @@ class PasswordManagementTest(TestCase):
                 'new_password_confirm': 'NewPassword456!',
             },
             content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {access_token}'
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
@@ -478,15 +490,7 @@ class PermissionSecurityTest(TestCase):
             password='Password123!',
         )
         client = Client()
-        # Login manually
-        client.post(
-            '/api/users/login/',
-            {
-                'email': 'authuser@example.com',
-                'password': 'Password123!',
-            },
-            content_type='application/json',
-        )
+        client.login(username=user.email, password='Password123!')
         response = client.get('/api/users/me/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -506,15 +510,7 @@ class PermissionSecurityTest(TestCase):
             password='Password123!',
         )
         client = Client()
-        # Login as user1
-        client.post(
-            '/api/users/login/',
-            {
-                'email': 'user1@example.com',
-                'password': 'Password123!',
-            },
-            content_type='application/json',
-        )
+        client.login(username=user1.email, password='Password123!')
         response = client.get('/api/users/me/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()['email'], 'user1@example.com')
@@ -553,6 +549,7 @@ class EnumerationProtectionTest(TestCase):
                     'first_name': 'Test',
                     'last_name': 'User',
                     'password': 'StrongPass123!',
+                    'password_confirm': 'StrongPass123!',
                 },
                 content_type='application/json',
             )

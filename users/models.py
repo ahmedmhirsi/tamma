@@ -26,6 +26,13 @@ class CustomUserManager(UserManager):
         """Create and save a regular user."""
         extra_fields.setdefault('is_staff', False)
         extra_fields.setdefault('is_superuser', False)
+        
+        # Validate required fields
+        required_fields = getattr(self.model, 'REQUIRED_FIELDS', [])
+        for field in required_fields:
+            if not extra_fields.get(field):
+                raise ValueError(f'{field} is required')
+        
         return self._create_user(email, password, **extra_fields)
 
     def create_superuser(self, email, password, **extra_fields):
